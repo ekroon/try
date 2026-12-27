@@ -1,10 +1,11 @@
 .PHONY: build test clean
 
 build:
-	go build -o bin/try main.go
+	mkdir -p bin
+	blood build -o bin/try
 
 test:
-	go test -cover -count=1
+	blood test --engine native
 
 clean:
 	rm -rf bin/ dist/

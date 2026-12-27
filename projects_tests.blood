@@ -1,0 +1,74 @@
+namespace selector
+
+test "projects directory handles default, tilde, relative and missing home" {
+    assert projects_dir("", "/home/me")? == "/home/me/projects"
+    assert projects_dir("~", "/home/me")? == "/home/me"
+    assert projects_dir("~/src", "/home/me")? == "/home/me/src"
+    assert projects_dir("src", "")? == "src"
+    assert projects_dir("/work", "")? == "/work"
+    assert (try projects_dir("", "")).is_err()
+    assert (try projects_dir("~someone/src", "/home/me")).is_err()
+}
+
+test "discovery creates missing parents and reports a file as an error" {
+    provide { std.sys.MemFs } {
+        assert discover("/work/projects")?.is_empty()
+        assert std.sys.Fs.exists("/work/projects")?
+        std.sys.write_text("/work/file", "test")?
+        assert (try discover("/work/file")).is_err()
+    }
+}
+
+test "discovery checks real dates, ignores files and links and only opens one bucket level" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/2024-02-29/app/subdir")?
+        std.sys.Fs.make_dir_all("/work/2023-02-29")?
+        std.sys.Fs.make_dir_all("/work/2026-03-01")?
+        std.sys.Fs.make_dir_all("/work/2022-01-02-legacy")?
+        std.sys.Fs.make_dir_all("/work/plain")?
+        std.sys.Fs.symlink("/work/plain", "/work/link")?
+        std.sys.write_text("/work/2024-02-29/file", "")?
+        std.sys.write_text("/work/file", "")?
+        std.sys.Fs.set_times("/work/2024-02-29/app", .Omit, .At { value: .{ ns: 30 } })?
+        std.sys.Fs.set_times("/work/plain", .Omit, .At { value: .{ ns: 20 } })?
+        std.sys.Fs.set_times("/work/2023-02-29", .Omit, .At { value: .{ ns: 10 } })?
+        std.sys.Fs.set_times("/work/2022-01-02-legacy", .Omit, .At { value: .{ ns: 10 } })?
+        let found = discover("/work")?
+        assert found.len() == 4
+        assert found[0].name == "2024-02-29/app"
+        assert found[1].name == "plain"
+        assert found[2].name == "2022-01-02-legacy"
+        assert found[3].name == "2023-02-29"
+    }
+}
+
+test "creation permits literal shell characters, rejects traversal and reopens existing directories" {
+    provide { std.sys.MemFs } {
+        let today = std.time.parse_date("2026-12-27")?
+        std.sys.Fs.make_dir_all("/work")?
+        for name in ["", "  ", ".", "..", "/abs", "../other", "a/b", "a\\b", "line\nfeed"] {
+            assert (try create_project("/work", today, name)).is_err()
+        }
+        assert std.sys.Fs.list("/work")?.is_empty()
+        let name = "user's $$(echo hi) workspace"
+        let path = create_project("/work", today, name)?
+        assert path == "/work/2026-12-27/$name"
+        assert create_project("/work", today, name)? == path
+        assert std.sys.Fs.stat(path)?.kind == .Dir
+    }
+}
+
+test "creation refuses symlinks for both the date and project" {
+    provide { std.sys.MemFs } {
+        let today = std.time.parse_date("2026-12-27")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.symlink("/outside", "/work/2026-12-27")?
+        assert (try create_project("/work", today, "test")).is_err()
+        assert !std.sys.Fs.exists("/outside/test")?
+        std.sys.Fs.remove("/work/2026-12-27")?
+        std.sys.Fs.create_dir("/work/2026-12-27")?
+        std.sys.Fs.symlink("/outside", "/work/2026-12-27/test")?
+        assert (try create_project("/work", today, "test")).is_err()
+    }
+}

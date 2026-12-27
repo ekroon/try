@@ -1,0 +1,84 @@
+namespace selector
+
+test "type and erase one Unicode character" {
+    let p = new_picker([])
+    let _ = key(mut p, 'é', 0)
+    assert p.query == "é"
+    let _ = key(mut p, terminal.KEY_BACKSPACE, 0)
+    assert p.query.is_empty()
+    let grid = terminal.new_grid(50, 10)
+    draw(p, mut grid)
+    assert terminal.cell_text(grid, 2, 1) == "N"
+}
+
+priv fn fixture() -> Picker {
+    new_picker([
+        Project { name: "One", folded: "one", modified: 3 },
+        Project { name: "2026-10-12/Café", folded: "2026-10-12/café", modified: 2 },
+        Project { name: "Three", folded: "three", modified: 1 },
+    ])
+}
+
+test "case insensitive substring matching keeps recency and searches dates" {
+    let p = fixture()
+    append(mut p, "E")
+    assert p.matches.len() == 2 && p.matches[0] == 0 && p.matches[1] == 2
+    let _ = key(mut p, terminal.KEY_BACKSPACE, 0)
+    append(mut p, "12/CAFÉ")
+    assert p.matches.len() == 1 && p.matches[0] == 1
+    assert key(mut p, terminal.KEY_ENTER, 0) is .Select
+}
+
+test "navigation clamps, scrolls the selected row into view and resets on filtering" {
+    let p = fixture()
+    let _ = key(mut p, 'k', terminal.MOD_CTRL)
+    assert p.cursor == 0
+    let _ = key(mut p, 'j', terminal.MOD_CTRL)
+    let _ = key(mut p, terminal.KEY_DOWN, 0)
+    let _ = key(mut p, 'j', terminal.MOD_CTRL)
+    assert p.cursor == 2
+    let grid = terminal.new_grid(32, 3)
+    draw(p, mut grid)
+    assert terminal.cell_text(grid, 2, 1) == ">"
+    assert terminal.cell_text(grid, 4, 1) == "T"
+    let _ = key(mut p, terminal.KEY_UP, 0)
+    assert p.cursor == 1
+    append(mut p, "nothing")
+    assert p.cursor == 0 && p.matches.is_empty()
+    assert key(mut p, terminal.KEY_ENTER, 0) is .Stay
+    assert key(mut p, 'n', terminal.MOD_CTRL) is .Create
+}
+
+test "invalid names keep the picker open and quit keys cancel" {
+    let p = new_picker([])
+    assert key(mut p, 'n', terminal.MOD_CTRL) is .Stay
+    append(mut p, "../escape")
+    assert key(mut p, 'n', terminal.MOD_CTRL) is .Stay
+    assert !p.message.is_empty()
+    assert key(mut p, 'c', terminal.MOD_CTRL) is .Quit
+    assert key(mut p, 'q', terminal.MOD_CTRL) is .Quit
+}
+
+test "legacy Ctrl-J and Return are distinct even when read together" {
+    provide { std.sys.Host } {
+        let p = fixture()
+        let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, 50, 8)
+        let down = screen.read_event("\n\r")
+        assert event(mut p, screen, down) is .Stay
+        assert p.cursor == 1
+        let enter = screen.read_event("")
+        assert event(mut p, screen, enter) is .Select
+    }
+}
+
+test "bracketed paste accepts Unicode and ignores terminal control sequences" {
+    provide { std.sys.Host } {
+        let p = fixture()
+        let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, 50, 8)
+        let paste = screen.read_event("\x1b[200~Café\x1b[201~")
+        assert event(mut p, screen, paste) is .Stay
+        assert p.query == "Café"
+        append(mut p, "\x1b[H")
+        assert p.query == "Café"
+    }
+}

@@ -1,0 +1,124 @@
+namespace selector
+
+priv fn shell_init(exe: str) -> str {
+    let binary = std.os.shell_quote(exe)
+    """
+    try() {
+        local dest
+        dest="$$($binary cd --path)" || return $$?
+        if [ -n "$$dest" ]; then
+            builtin cd -- "$$dest"
+        fi
+    }
+    """
+}
+
+// The Windows console backend needs both standard handles. Return the path
+// through a temporary file so PowerShell can leave stdout on the console.
+priv fn powershell_init(exe: str) -> str {
+    let binary = exe.replace("'", "''")
+    """
+    function global:Enter-TryProject {
+        $$file = [IO.Path]::GetTempFileName()
+        try {
+            & '$binary' cd --output $$file
+            if ($$LASTEXITCODE -eq 0) {
+                $$dest = [IO.File]::ReadAllText($$file)
+                if ($$dest) { Set-Location -LiteralPath $$dest }
+            }
+        } finally {
+            [IO.File]::Delete($$file)
+        }
+    }
+    """
+}
+
+priv fn interact(root: str, mut p: Picker, move host: terminal.Host) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    defer { let _ = terminal.Host.close(move host) }
+    if !host.is_tty() { fail std.sys.io(.Invalid, "interactive terminal required") }
+    let size = host.size()
+    let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, size.ws_col, size.ws_row)
+    let input: [u8; 4096] = [0; 4096]
+    let revision: u64 = 0
+    loop {
+        draw(p, mut screen.grid)
+        let count = screen.present(revision)
+        if !host.show(mut screen, count) { fail std.sys.io(.BrokenPipe, "terminal output") }
+        revision += 1
+        let deadline = screen.wait_deadline(0)
+        host.sync_input_deadline(deadline)
+        let n = host.read(deadline, mut input)
+        if n < 0 { fail std.sys.io(.BrokenPipe, "terminal input") }
+        screen.keys_from_host(host)
+        loop {
+            let ev = screen.read_event(input[..n.to_u64()])
+            if ev is .None { break }
+            match event(mut p, screen, ev) {
+                .Stay => {},
+                .Quit => return .None,
+                .Select => return .Some(std.path.join(root, p.projects[p.matches[p.cursor]].name)),
+                .Create => {
+                    let today = std.time.local(std.sys.Clock.wall())?.date
+                    return .Some(create_project(root, today, p.query)?)
+                },
+            }
+        }
+    }
+}
+
+priv fn select_project() -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    let config = std.sys.Env.var("TRY_PROJECTS_DIR") ?? ""
+    let root = std.sys.Fs.resolve(projects_dir(config, home)?)?
+    let picker = new_picker(discover(root)?)
+    let opts = terminal.HostOptions { mouse: false, kitty: false, probes: false }
+    if std.os.target() == .Windows {
+        return interact(root, mut picker, terminal.Host.open_options(opts))?
+    }
+    let tty = std.sys.Fs.open("/dev/tty", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move tty)
+    let fd = tty.borrow().raw_fd()
+    interact(root, mut picker, terminal.host_open_fds(fd, fd, opts))?
+}
+
+priv fn run(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio,
+            terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+    fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "init" {
+        let exe = std.sys.Process.self_path()?
+        let init = if std.os.target() == .Windows { powershell_init(exe) } else { shell_init(exe) }
+        std.sys.Stdio.write_out("$init\n")?
+        return 0
+    }
+    if std.os.target() == .Windows && args.len() == 3 && args[0] == "cd" && args[1] == "--output" {
+        if select_project()? is .Some(path) { std.sys.write_text(args[2], path)? }
+        return 0
+    }
+    let raw = args.len() == 2 && args[1] == "--path"
+    if (args.len() == 1 || raw) && args[0] == "cd" {
+        if select_project()? is .Some(path) {
+            // A trailing slash preserves final newlines through shell command substitution.
+            let output = if raw { "$path/" } else { "cd -- ${std.os.shell_quote(path)}" }
+            std.sys.Stdio.write_out(output)?
+        }
+        return 0
+    }
+    std.sys.Stdio.eprintln("Usage: try init | try cd [--path]")
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+        run(std.os.args()) catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("try: ${terminal.sanitize_visible(path)}: $kind")
+                1
+            }
+        }
+    }
+}

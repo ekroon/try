@@ -1,3 +1,4 @@
-bin/
-dist/
-try
+/bin/
+/dist/
+/try
+/try.exe

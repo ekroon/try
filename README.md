@@ -1,79 +1,63 @@
 # try
 
-A fast, interactive project selector for the command line. Quickly navigate between your projects with substring search and create new ones on the fly.
+Search your projects and change directories from the terminal. Type part of a name or date to narrow the list, then press Enter. Projects appear in order of directory modification time, newest first.
 
-Inspired by [tobi/try](https://github.com/tobi/try).
+Inspired by [tobi/try](https://github.com/tobi/try). Written in [Blood](https://github.com/anomalyco/blood).
 
-## Installation
+## Install
 
-### Option 1: Manual installation
+Download the [latest release](https://github.com/ekroon/try/releases/latest) for your OS and architecture. Extract the archive and put `try` on your `PATH`. The binary runs without a Blood installation. macOS builds require macOS 15 or newer.
 
-1. Build the binary:
-   ```bash
-   go build -o try main.go
-   ```
+Add this line to `~/.bashrc` or `~/.zshrc`, then open a new shell.
 
-2. Add the shell integration to your `.bashrc` or `.zshrc`:
-   ```bash
-   # Add try to your PATH first
-   export PATH="$PATH:/path/to/try"
-   
-   # Initialize the shell function
-   eval "$(try init)"
-   ```
+```sh
+eval "$(try init)"
+```
 
-### Option 2: Using mise
+With [mise](https://mise.jdx.dev/), you can install and initialize in one line.
 
-Add to your `.zshrc`:
-```bash
+```sh
 eval "$(mise x ubi:ekroon/try -- try init)"
 ```
 
-## Usage
+After an upgrade, restart your shell to pick up the new function. It passes the selected path directly to `cd`.
 
-```bash
-try  # Launch the interactive project selector
+### Windows (experimental)
+
+In PowerShell, add `try.exe` to your `PATH` and run the following in a Windows console. The function uses a temporary file for the selected path so the console stays available to the picker.
+
+```powershell
+Invoke-Expression (try.exe init | Out-String)
+Enter-TryProject
 ```
 
-### Keyboard shortcuts:
-- `Ctrl+K/Ctrl+J` - Navigate up/down
-- `Enter` - Select project and cd into it
-- `Ctrl+N` - Create new project with current search term
-- `Ctrl+Q` - Quit
-- Type to search projects
+## Use
 
-## Configuration
+Run `try` in Bash or Zsh to open the picker.
 
-Set a custom projects directory:
-```bash
-export TRY_PROJECTS_DIR="/path/to/your/projects"
+| Key | Action |
+| --- | --- |
+| Type or paste | Search by case-insensitive substring |
+| Ctrl-K / Ctrl-J or ↑ / ↓ | Move up or down |
+| Enter | Open the selected directory |
+| Ctrl-N | Create or reopen the typed project under today's local date |
+| Ctrl-Q or Ctrl-C | Cancel |
+
+The default projects directory is `~/projects`. Override it in your shell configuration with, for example, `export TRY_PROJECTS_DIR="$HOME/work"`. Missing directories are created automatically.
+
+New projects use `YYYY-MM-DD/name`. Enter a single directory name, such as `demo app`. Existing top-level directories, including legacy names like `2025-01-03-demo`, remain selectable. A valid date directory is a container for its immediate subdirectories. Files and symbolic links are skipped.
+
+## Build and test
+
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and Clang 16 or newer. From the repository root, run
+
+```sh
+blood pkg fetch
+make test
+blood check
+blood lint
+make build
+eval "$(./bin/try init)"
 ```
 
-Default: `~/projects`
-
-## Project layout
-
-New projects created from the CLI use a date bucket layout:
-
-```text
-~/projects/YYYY-MM-DD/project-name
-```
-
-Existing legacy directories that use a date-prefixed name are still supported and remain selectable:
-
-```text
-~/projects/YYYY-MM-DD-project-name
-```
-
-## Features
-
-- 🔍 Substring search through project directories
-- ⚡ Fast navigation with keyboard shortcuts  
-- 📁 Create new projects in `YYYY-MM-DD/project` date buckets
-- ♻️ Continue supporting existing `YYYY-MM-DD-project` directories
-- 🎨 Beautiful terminal interface
-- 🐚 Shell integration that actually changes your directory
-
-## TODO
-
-- [ ] Implement actual fuzzy search for better matching
+The binary is in `bin/try`. To inspect the shell command for a selection, run `./bin/try cd` directly.

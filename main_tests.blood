@@ -1,0 +1,21 @@
+namespace selector
+
+test "shell integration uses a quoted binary and treats the selection as data" {
+    let init = shell_init("/tmp/user's dir/try")
+    assert init.contains(std.os.shell_quote("/tmp/user's dir/try"))
+    assert init.contains("builtin cd --")
+    assert !init.contains("eval")
+}
+
+test "PowerShell quotes the executable and changes location literally" {
+    let init = powershell_init("C:/user's files/try.exe")
+    assert init.contains("& 'C:/user''s files/try.exe' cd --output")
+    assert init.contains("Set-Location -LiteralPath $$dest")
+}
+
+test "missing and unknown commands fail" {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+        assert run([])? == 1
+        assert run(["unknown"])? == 1
+    }
+}

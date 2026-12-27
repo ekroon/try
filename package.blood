@@ -1,0 +1,8 @@
+Package {
+    name: "try"
+    version: "0.4.0"
+    entry: "selector.main"
+    toolchain: "0.0.25"
+    ffi: Ffi {}
+    deps: [Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
+}

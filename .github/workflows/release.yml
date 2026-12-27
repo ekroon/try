@@ -1,27 +1,132 @@
-name: Release
+name: Build and release
 
 on:
+  pull_request:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  goreleaser:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            host: linux-x86_64
+            platform: linux_amd64
+          - runner: ubuntu-24.04-arm
+            host: linux-arm64
+            platform: linux_arm64
+          - runner: macos-15
+            host: macos-arm64
+            platform: darwin_arm64
+          - runner: macos-15
+            host: macos-arm64
+            platform: darwin_amd64
+            target: macos-x64
+          - runner: windows-2025
+            host: windows-x86_64
+            platform: windows_amd64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_CPU: generic
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          args: release --clean
+      - name: Install pinned Blood compiler and standard library
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOST: ${{ matrix.host }}
+        run: |
+          version=$(awk -F'"' '/toolchain:/ {print $2}' package.blood)
+          base="https://github.com/anomalyco/blood/releases/download/v$version"
+          ext=tar.gz
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=zip; fi
+          archive="blood-$version-$HOST.$ext"
+          mkdir toolchain
+          curl -fsSL --retry 3 "$base/$archive" -o "$archive"
+          curl -fsSL --retry 3 "$base/SHA256SUMS.txt" -o sums
+          grep -F "  $archive" sums > checksum
+          if command -v sha256sum >/dev/null; then
+            sha256sum -c checksum
+          else
+            shasum -a 256 -c checksum
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            unzip -q "$archive" -d toolchain
+            cygpath -w "$PWD/toolchain/bin" >> "$GITHUB_PATH"
+          else
+            tar -xzf "$archive" -C toolchain
+            echo "$PWD/toolchain" >> "$GITHUB_PATH"
+          fi
+
+      - name: Test and build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          blood --version
+          blood pkg fetch
+          blood --frozen test --engine native
+          blood --frozen check
+          blood --frozen lint
+          mkdir stage
+          exe=try
+          if [[ "$RUNNER_OS" == Windows ]]; then exe=try.exe; fi
+          if [[ -n "$TARGET" ]]; then
+            blood --frozen build --target "$TARGET" -o "stage/$exe"
+          else
+            blood --frozen build -o "stage/$exe"
+            "stage/$exe" init > init.txt
+            test -s init.txt
+          fi
+          cp README.md LICENSE toolchain/UNICODE-LICENSE.txt toolchain/THIRD-PARTY-NOTICES.md stage/
+          cp toolchain/LICENSE stage/BLOOD-LICENSE
+          tar -czf "${{ matrix.platform }}.tar.gz" -C stage .
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/version:/ {print $2}' package.blood)
+          test "$GITHUB_REF_NAME" = "v$version"
+          mkdir dist
+          for archive in packages/*.tar.gz; do
+            platform=$(basename "$archive" .tar.gz)
+            name="try_${version}_$platform"
+            mkdir "$platform"
+            tar -xzf "$archive" -C "$platform"
+            (cd "$platform" && zip -q "../dist/$name.zip" *)
+            cp "$archive" "dist/$name.tar.gz"
+          done
+          cd dist
+          sha256sum *.tar.gz *.zip > "try_${version}_checksums.txt"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes ./*

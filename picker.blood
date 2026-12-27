@@ -1,0 +1,108 @@
+namespace selector
+
+priv struct Picker {
+    projects: Vec<Project>
+    matches: Vec<u64> = []
+    query: str = ""
+    cursor: u64 = 0
+    message: str = ""
+}
+
+@derive(Copy)
+priv enum Action { Stay, Quit, Select, Create }
+
+priv fn new_picker(move projects: Vec<Project>) -> Picker {
+    let picker = Picker { projects: move projects }
+    filter(mut picker)
+    picker
+}
+
+priv fn filter(mut p: Picker) {
+    p.matches.clear()
+    let needle = std.text.lower(p.query)
+    for i in 0..p.projects.len() {
+        if needle.is_empty() || p.projects[i].folded.contains(needle) { p.matches.push(i) }
+    }
+    p.cursor = 0
+    p.message = ""
+}
+
+priv fn append(mut p: Picker, text: str) {
+    if !terminal.has_term_hazard(text) {
+        p.query.push(text)
+        filter(mut p)
+    }
+}
+
+priv fn key(mut p: Picker, code: u32, mods: u8) -> Action {
+    let ctrl = mods == terminal.MOD_CTRL
+    if ctrl && (code == 'q' || code == 'c') { return .Quit }
+    if ctrl && code == 'n' {
+        if valid_name(p.query) { return .Create }
+        p.message = "Enter a single project name without path separators."
+    } else if code == terminal.KEY_UP || (ctrl && code == 'k') {
+        if p.cursor > 0 { p.cursor -= 1 }
+    } else if code == terminal.KEY_DOWN || (ctrl && code == 'j') {
+        if p.cursor + 1 < p.matches.len() { p.cursor += 1 }
+    } else if code == terminal.KEY_ENTER {
+        if !p.matches.is_empty() { return .Select }
+    } else if code == terminal.KEY_BACKSPACE {
+        if !p.query.is_empty() {
+            let end = p.query.floor_char_boundary(p.query.len() - 1)
+            p.query = p.query[..end].clone()
+            filter(mut p)
+        }
+    } else if (mods == 0 || mods == terminal.MOD_SHIFT) &&
+        code >= 32 && (code < 57344 || code > 63743) && code <= 0x10ffff {
+        append(mut p, std.text.from_scalar(code))
+    }
+    .Stay
+}
+
+priv fn event(mut p: Picker, screen: terminal.Screen, event: terminal.Event) -> Action {
+    let bytes = screen.rx.view_of()
+    if event is .Key { code, mods, kind, .. } {
+        if kind == terminal.KEY_RELEASE { return .Stay }
+        // The decoder maps both LF (Ctrl-J) and CR (Return) to KEY_ENTER.
+        let span = screen.keys.last_span
+        if code == terminal.KEY_ENTER && span.len == 1 && bytes[span.off.to_u64()] == '\n' {
+            return key(mut p, 'j', terminal.MOD_CTRL)
+        }
+        return key(mut p, code, mods)
+    }
+    if event is .Paste { span } {
+        let start = span.off.to_u64()
+        let text = std.text.from_utf8_slice(bytes[start..start + span.len.to_u64()]) ?? ""
+        append(mut p, text)
+    }
+    .Stay
+}
+
+priv fn draw(p: Picker, mut grid: terminal.Grid) {
+    terminal.clear(mut grid)
+    let rows = grid.rows
+    if rows == 0 { return }
+    let accent = terminal.style_full(.Default, .Default, terminal.ATTR_BOLD)
+    let selected = terminal.style_full(.Default, .Default, terminal.ATTR_REVERSE)
+    let plain = terminal.default_style()
+    let _ = terminal.put_str(mut grid, 0, 0, "  try  /  ${p.query}", accent)
+    if rows < 2 { return }
+    let room = if rows > 2 { rows - 2 } else { 1 }
+    let first = if p.cursor >= room { p.cursor + 1 - room } else { 0 }
+    for i in first..std.num.min(first + room, p.matches.len()) {
+        let name = terminal.sanitize_visible(p.projects[p.matches[i]].name)
+        let active = i == p.cursor
+        let prefix = if active { "  > " } else { "    " }
+        let style = if active { selected } else { plain }
+        let _ = terminal.put_str(mut grid, 0, i - first + 1, "$prefix$name", style)
+    }
+    if p.matches.is_empty() {
+        let _ = terminal.put_str(mut grid, 0, 1, "  No projects found.", plain)
+    }
+    if rows > 2 {
+        let help = if p.message.is_empty() {
+            "Ctrl-K/J move   Enter select   Ctrl-N new project   Ctrl-Q quit"
+        } else { p.message.clone() }
+        let _ = terminal.put_str(mut grid, 0, rows - 1, "  $help", terminal.style_fg(terminal.ansi(6)))
+    }
+}
